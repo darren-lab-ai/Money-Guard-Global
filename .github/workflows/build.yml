@@ -1,17 +1,58 @@
 name: Build APK
-on: [push]
+
+on:
+  push:
+  workflow_dispatch:
+
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
-      - name: Build APK
-        uses: ArtemSBulgakov/buildozer-action@v1
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
-          command: buildozer -v android debug
-          workdir: .
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system dependencies
+        run: |
+          brew install \
+            autoconf \
+            automake \
+            cmake \
+            gettext \
+            libtool \
+            pkg-config \
+            openssl@3
+
+      - name: Install Buildozer
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "Cython==0.29.36" buildozer
+
+      - name: Cache Android build files
+        uses: actions/cache@v4
+        with:
+          path: |
+            .buildozer
+            ~/.buildozer
+          key: buildozer-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          restore-keys: |
+            buildozer-${{ runner.os }}-
+
+      - name: Build APK
+        run: buildozer -v android debug
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: apk
+          name: money-guard-apk
           path: bin/*.apk
+          if-no-files-found: error
