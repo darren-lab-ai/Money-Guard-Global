@@ -27,13 +27,19 @@ jobs:
         run: |
           sdkmanager_path="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
           test -n "$sdkmanager_path"
-          mkdir -p "$ANDROID_HOME/tools"
-          ln -sfn "$(dirname "$sdkmanager_path")" "$ANDROID_HOME/tools/bin"
           yes | "$sdkmanager_path" --sdk_root="$ANDROID_HOME" --licenses
           "$sdkmanager_path" --sdk_root="$ANDROID_HOME" --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
+          mkdir -p "$ANDROID_HOME/tools"
+          if [ -L "$ANDROID_HOME/tools/bin" ]; then
+            unlink "$ANDROID_HOME/tools/bin"
+          fi
+          mkdir -p "$ANDROID_HOME/tools/bin"
+          printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$sdkmanager_path" \
+            > "$ANDROID_HOME/tools/bin/sdkmanager"
+          chmod +x "$ANDROID_HOME/tools/bin/sdkmanager"
 
       - name: Install system dependencies
         run: |
