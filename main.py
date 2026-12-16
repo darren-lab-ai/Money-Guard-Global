@@ -7,9 +7,13 @@ from kivy.uix.textinput import TextInput
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.widget import Widget
 from kivy.uix.spinner import Spinner
+from kivy.uix.popup import Popup
 from kivy.graphics import Color, RoundedRectangle, Rectangle, Ellipse, Line
 from kivy.clock import Clock
-import json, os, re
+import json, os, re, threading
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+from urllib.error import URLError
 FILE="money_data.json"
 SYM={"USD":"$","EUR":"€","GBP":"£","ZWG":"ZiG","ZAR":"R","BWP":"P","ZMW":"K","KES":"KSh","NGN":"₦","GHS":"₵","JPY":"¥","INR":"₹","AUD":"A$","CAD":"C$"}
 CTY={}
@@ -86,7 +90,9 @@ class MoneyApp(App):
         outer.add_widget(Globe(size_hint=(1,1),pos_hint={'x':0,'y':0}))
         root=BoxLayout(orientation='vertical',padding=10,spacing=8,size_hint=(1,1),pos_hint={'x':0,'y':0});outer.add_widget(root)
         root.add_widget(Label(text="MONEY GUARD",font_size=46,bold=True,color=(1,1,1,1),size_hint=(1,0.07)))
-        root.add_widget(Label(text="GLOBAL BUDGET TRACKER",font_size=22,bold=True,color=(1,0.85,0,1),size_hint=(1,0.03)))
+        subtitle=BoxLayout(orientation='horizontal',size_hint=(1,0.04))
+        subtitle.add_widget(Label(text="GLOBAL BUDGET TRACKER",font_size=22,bold=True,color=(1,0.85,0,1),size_hint=(0.72,1)))
+        ai_btn=RB(text="AI ADVICE",font_size=16,bold=True,bg=(0.55,0.2,0.85,1),color=(1,1,1,1),size_hint=(0.28,1));ai_btn.bind(on_press=self.open_ai);subtitle.add_widget(ai_btn);root.add_widget(subtitle)
         mr=BoxLayout(orientation='horizontal',padding=8,spacing=6,size_hint=(1,0.06))
         mr.add_widget(Label(text="Rate:",font_size=24,bold=True,color=(1,1,1,1),size_hint=(0.22,1)))
         self.rate_in=TextInput(hint_text="Type rate e.g 0.92",input_filter='float',multiline=False,font_size=24,background_color=(1,1,1,1),size_hint=(0.48,1));mr.add_widget(self.rate_in)
@@ -135,6 +141,70 @@ class MoneyApp(App):
         sv=ScrollView(size_hint=(1,0.8),do_scroll_x=False,do_scroll_y=True);self.hist=Label(text=self.get_hist(),font_size=28,bold=True,color=(0.13,0.13,0.18,1),size_hint_y=None,halign='left',valign='top');self.hist.bind(texture_size=self.up_h);sv.add_widget(self.hist);hc.add_widget(sv);root.add_widget(hc)
         rb=RB(text="RESET ALL",font_size=30,bold=True,bg=(0.9,0.25,0.25,1),color=(1,1,1,1),size_hint=(1,0.06));rb.bind(on_press=self.reset);root.add_widget(rb)
         self.refresh();Clock.schedule_once(lambda dt:self.try_rate(),0.5);return outer
+    def open_ai(self,inst):
+        layout=BoxLayout(orientation='vertical',padding=12,spacing=8)
+        layout.add_widget(Label(text="Your question, wallet balances, currency, rate, and recent transactions will be sent to your backend.",size_hint_y=None,height=64))
+        endpoint_input=TextInput(text=getattr(self,'ai_endpoint_url',''),hint_text="HTTPS backend URL",multiline=False,size_hint_y=None,height=52)
+        self.ai_endpoint_input=endpoint_input
+        layout.add_widget(endpoint_input)
+        self.ai_prompt=TextInput(hint_text="Ask about your budget or spending",multiline=True,size_hint_y=None,height=100)
+        layout.add_widget(self.ai_prompt)
+        self.ai_answer=TextInput(text="AI responses are informational, not financial advice.",readonly=True,multiline=True)
+        layout.add_widget(self.ai_answer)
+        self.ai_request_btn=RB(text="ASK GEMINI",font_size=20,bold=True,size_hint_y=None,height=52)
+        self.ai_request_btn.bind(on_press=self.ask_ai);layout.add_widget(self.ai_request_btn)
+        self.ai_popup=Popup(title="Money Guard AI",content=layout,size_hint=(0.94,0.88))
+        self.ai_popup.open()
+    def ask_ai(self,inst):
+        endpoint=self.ai_endpoint_input.text.strip()
+        parsed=urlparse(endpoint)
+        prompt=self.ai_prompt.text.strip()
+        if parsed.scheme!="https" or not parsed.netloc or parsed.username or parsed.password:
+            self.ai_answer.text="Enter a valid HTTPS backend URL."
+            return
+        if not prompt:
+            self.ai_answer.text="Enter a question first."
+            return
+        if len(prompt)>2000:
+            self.ai_answer.text="Please keep your question under 2,000 characters."
+            return
+        self.ai_endpoint_url=endpoint
+        self.ai_request_btn.disabled=True
+        self.ai_answer.text="Asking your AI assistant..."
+        context={
+            "currency":self.local_code,
+            "exchange_rate_usd":self.rate,
+            "wallets":self.wallets.copy(),
+            "recent_transactions":self.expenses[-20:],
+        }
+        threading.Thread(
+            target=self._request_ai,
+            args=(endpoint,{"prompt":prompt,"context":context}),
+            daemon=True,
+        ).start()
+    def _request_ai(self,endpoint,payload):
+        answer=None
+        try:
+            body=json.dumps(payload).encode("utf-8")
+            req=Request(endpoint,data=body,headers={"Content-Type":"application/json","Accept":"application/json"},method="POST")
+            with urlopen(req,timeout=30) as response:
+                raw=response.read(65537)
+            if len(raw)>65536:
+                raise ValueError("The AI backend response is too large.")
+            result=json.loads(raw.decode("utf-8"))
+            answer=result.get("answer")
+            if not isinstance(answer,str) or not answer.strip():
+                raise ValueError("The AI backend response must contain a non-empty 'answer' string.")
+        except (URLError,TimeoutError) as exc:
+            answer=f"Could not reach the AI backend: {exc}"
+        except (UnicodeDecodeError,json.JSONDecodeError,ValueError) as exc:
+            answer=f"AI backend response error: {exc}"
+        except Exception as exc:
+            answer=f"AI request failed: {exc}"
+        Clock.schedule_once(lambda dt:self._finish_ai(answer),0)
+    def _finish_ai(self,answer):
+        self.ai_answer.text=answer
+        self.ai_request_btn.disabled=False
     def set_rate(self,inst):
         try:
             v=float(self.rate_in.text or 0)
@@ -145,6 +215,7 @@ class MoneyApp(App):
     def try_rate(self):
         import urllib.request,json as js
         got=False;hdr={'User-Agent':'Mozilla/5.0 (Android) MONEY-GUARD'}
+        # open.er-api.com is the primary live rate source; the remaining URLs are fallbacks.
         urls=["https://open.er-api.com/v6/latest/USD","https://api.exchangerate-api.com/v4/latest/USD","https://api.exchangerate.host/latest?base=USD"]
         for u in urls:
             try:
