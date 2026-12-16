@@ -241,6 +241,8 @@ class MoneyApp(App):
             self.rate=float(rates[self.local_code]);self.rate_state="ONLINE"
             if not self.res.text.startswith("Rate updated but could not be cached:"):
                 self.res.text=f"Updated {self.local_code} from {source} at {updated_at}"
+        elif self.rate_state=="MANUAL":
+            self.res.text=f"{self.local_code} is not available from {source}; manual rate retained"
         elif self.local_code in self.all_rates:
             self.rate=float(self.all_rates[self.local_code]);self.rate_state="UNSUPPORTED"
             self.res.text=f"{self.local_code} is not available from {source}; previous rate retained"
@@ -252,10 +254,12 @@ class MoneyApp(App):
     def rate_fetch_failed(self,message):
         self.rate_request_active=False
         self.rate_refresh_btn.disabled=False
-        if self.local_code in self.all_rates:
+        if self.rate_state!="MANUAL" and self.local_code in self.all_rates:
             self.rate=float(self.all_rates[self.local_code]);self.rate_state="CACHED"
         self.update_rate_label()
-        if self.rate_state=="CACHED":
+        if self.rate_state=="MANUAL":
+            self.res.text=f"Refresh failed; keeping manual rate. {message[:100]}"
+        elif self.rate_state=="CACHED":
             self.res.text=f"Refresh failed; using saved rate. {message[:100]}"
         else:
             self.res.text=f"Refresh failed; default rate needs checking. {message[:100]}"
