@@ -12,7 +12,14 @@ from kivy.uix.popup import Popup
 from kivy.graphics import Color, RoundedRectangle, Rectangle, Ellipse, Line
 from kivy.clock import Clock
 from threading import Thread
-import json, os
+import json, math, os
+from money_model import (
+    add_balance,
+    empty_wallets,
+    format_balances,
+    normalize_wallets,
+    total_in_usd,
+)
 from rate_service import (
     RateUnavailableError,
     fetch_latest_rates,
@@ -91,7 +98,7 @@ class MoneyApp(App):
         self.rate_state="DEFAULT";self.rate_source=None;self.rate_updated_at=None
         self.live_rate_codes=set()
         self.rate_request_active=False
-        self.wallets={"USD Cash":0,"Local Cash":0,"Mobile Money":0};self.expenses=[];self.load()
+        self.wallets=empty_wallets();self.expenses=[];self.load()
         self.rate_cache_path=os.path.join(self.user_data_dir,"rates.json")
         self.load_cached_rates()
         self.cur="USD Cash";self.btns={}
@@ -118,7 +125,7 @@ class MoneyApp(App):
         tot=BoxLayout(orientation='horizontal',spacing=8,size_hint=(1,0.17))
         c1=Card(orientation='vertical',padding=10);c1.add_widget(Label(text="TOTAL USD",font_size=28,bold=True,color=(0.5,0.5,0.55,1)))
         self.usd_lbl=Label(text="$0",font_size=56,bold=True,color=(0,0.3,0.9,1));c1.add_widget(self.usd_lbl)
-        c1.add_widget(Label(text="USD cash + local wallets",font_size=25,bold=True,color=(0.5,0.5,0.55,1)));tot.add_widget(c1)
+        c1.add_widget(Label(text="All wallets converted to USD",font_size=25,bold=True,color=(0.5,0.5,0.55,1)));tot.add_widget(c1)
         c2=Card(orientation='vertical',padding=10);self.local_title=Label(text="TOTAL ZWG",font_size=28,bold=True,color=(0.5,0.5,0.55,1));c2.add_widget(self.local_title)
         self.local_lbl=Label(text="0 ZWG",font_size=56,bold=True,color=(0.95,0.45,0,1));c2.add_widget(self.local_lbl)
         self.local_usd=Label(text="= $0.00",font_size=32,bold=True,color=(0.5,0.5,0.55,1));c2.add_widget(self.local_usd);tot.add_widget(c2);root.add_widget(tot)
@@ -129,7 +136,7 @@ class MoneyApp(App):
         wr=BoxLayout(orientation='horizontal',spacing=8,size_hint=(1,0.12));self.w_lbls={};self.w_names=["USD Cash","Local Cash","Mobile Money"]
         for n in self.w_names:
             c=Card(orientation='vertical',padding=6);c.add_widget(Label(text=n,font_size=28,bold=True,color=(0.5,0.5,0.55,1)))
-            l=Label(text="0",font_size=48,bold=True,color=(0.13,0.13,0.18,1));self.w_lbls[n]=l;c.add_widget(l);wr.add_widget(c)
+            l=Label(text="0",font_size=24,bold=True,color=(0.13,0.13,0.18,1));self.w_lbls[n]=l;c.add_widget(l);wr.add_widget(c)
         root.add_widget(wr)
         inc=Card(orientation='vertical',padding=10,spacing=8,size_hint=(1,0.22))
         self.amt=TextInput(hint_text="Amount",input_filter='float',multiline=False,font_size=46,background_color=(0.92,0.92,0.95,1));inc.add_widget(self.amt)
@@ -161,7 +168,7 @@ class MoneyApp(App):
     def set_rate(self,inst):
         try:
             v=float(self.rate_in.text or 0)
-            if v>0:
+            if math.isfinite(v) and v>0:
                 self.rate=v;self.rate_state="MANUAL";self.rate_source=None;self.rate_updated_at=None
                 self.update_rate_label();self.res.text=f"Manual rate set: {self.rate}";self.rate_in.text="";self.refresh()
         except: self.res.text="Type a number for rate"
@@ -258,18 +265,45 @@ class MoneyApp(App):
         return True
     def up_h(self,inst,size): inst.height=max(inst.texture_size[1],100);inst.text_size=(inst.width,None)
     def get_hist(self): return "No history yet" if not self.expenses else "\n".join([e for e in reversed(self.expenses)])
+    def rate_map(self):
+        rates=dict(self.all_rates);rates["USD"]=1.0
+        if self.local_code!="USD" and self.rate_state in ("ONLINE","CACHED","MANUAL","UNSUPPORTED") and self.rate>0:
+            rates[self.local_code]=self.rate
+        return rates
+    def wallet_currency(self,wallet_name):
+        return "USD" if wallet_name=="USD Cash" else self.local_code
     def get_spent(self):
-        s=0
+        spent=0.0;rates=self.rate_map()
         for e in self.expenses:
             if e.startswith("-"):
-                try: s+=float(e.split(" ")[1])
+                try:
+                    parts=e.split()
+                    amount=float(parts[1])
+                    if not math.isfinite(amount):
+                        continue
+                    if len(parts)>2 and len(parts[2])==3 and parts[2].isalpha():
+                        currency=parts[2].upper()
+                    elif "from USD Cash" in e:
+                        currency="USD"
+                    else:
+                        currency=self.local_code
+                    converted=total_in_usd({"spent":{currency:amount}},rates)
+                    if converted is None:
+                        return None
+                    spent+=converted
                 except: pass
-        return s
+        return spent
     def refresh(self):
-        usd=self.wallets["USD Cash"];local=self.wallets["Local Cash"]+self.wallets["Mobile Money"];lu=local/self.rate if self.rate else 0
-        self.usd_lbl.text=f"${usd:,.0f}";self.local_lbl.text=f"{local:,.0f} {self.local_code}";self.local_usd.text=f"= ${lu:.2f}"
-        self.over_lbl.text=f"Overall in USD: ${usd+lu:,.2f}";self.spent_lbl.text=f"Total Spent: ${self.get_spent():,.0f}"
-        for k,l in self.w_lbls.items(): l.text=f"{self.wallets[k]:,.0f}"
+        rates=self.rate_map();usd=total_in_usd(self.wallets,rates);local_rate=rates.get(self.local_code)
+        if usd is None or not local_rate:
+            self.usd_lbl.text="Rates needed";self.local_lbl.text="Rates needed";self.local_usd.text="= USD unavailable";self.over_lbl.text="Overall: rates needed"
+        else:
+            local=usd*local_rate
+            self.usd_lbl.text=f"${usd:,.2f}";self.local_lbl.text=f"{local:,.2f} {self.local_code}";self.local_usd.text=f"= ${usd:,.2f}"
+            self.over_lbl.text=f"Overall in USD: ${usd:,.2f}"
+        spent=self.get_spent()
+        self.spent_lbl.text=f"Total Spent: ${spent:,.2f}" if spent is not None else "Total Spent: rates needed"
+        for k,l in self.w_lbls.items(): l.text=format_balances(self.wallets[k])
         for n,b in self.btns.items():
             b.canvas.before.clear()
             with b.canvas.before:
@@ -280,14 +314,16 @@ class MoneyApp(App):
     def add_m(self,inst):
         try:
             a=float(self.amt.text or 0)
-            if a<=0: self.res.text="Enter amount!";return
-            self.wallets[self.cur]+=a;n=self.note.text or "Added";self.expenses.append(f"+ {a} to {self.cur} - {n}");self.save();self.refresh();self.res.text=f"Added {a}";self.amt.text="";self.note.text=""
+            if not math.isfinite(a) or a<=0: self.res.text="Enter a valid positive amount!";return
+            currency=self.wallet_currency(self.cur)
+            add_balance(self.wallets,self.cur,currency,a);n=self.note.text or "Added";self.expenses.append(f"+ {a} {currency} to {self.cur} - {n}");self.save();self.refresh();self.res.text=f"Added {a} {currency}";self.amt.text="";self.note.text=""
         except: self.res.text="Type a number!"
     def spend_m(self,inst):
         try:
             a=float(self.amt.text or 0)
-            if a<=0: self.res.text="Enter amount!";return
-            self.wallets[self.cur]-=a;n=self.note.text or "Spent";self.expenses.append(f"- {a} from {self.cur} - {n}");self.save();self.refresh();self.res.text=f"Spent {a} on {n}";self.amt.text="";self.note.text=""
+            if not math.isfinite(a) or a<=0: self.res.text="Enter a valid positive amount!";return
+            currency=self.wallet_currency(self.cur)
+            add_balance(self.wallets,self.cur,currency,-a);n=self.note.text or "Spent";self.expenses.append(f"- {a} {currency} from {self.cur} - {n}");self.save();self.refresh();self.res.text=f"Spent {a} {currency} on {n}";self.amt.text="";self.note.text=""
         except: self.res.text="Type a number!"
     def conv_z(self,inst):
         try: z=float(self.amt.text or 0);self.res.text=f"{z:,.0f} {self.local_code} = ${z/self.rate:.2f}"
@@ -320,33 +356,30 @@ class MoneyApp(App):
     def confirm_sms_import(self,amount_input,popup,incoming):
         try:
             amount=float(amount_input.text or 0)
-            if amount<=0:
+            if not math.isfinite(amount) or amount<=0:
                 self.res.text="Enter a positive amount before confirming"
                 return
         except ValueError:
             self.res.text="Enter a valid amount before confirming"
             return
+        add_balance(self.wallets,"Mobile Money",self.local_code,amount if incoming else -amount)
         if incoming:
-            self.wallets["Mobile Money"]+=amount
             self.expenses.append(f"+ {amount} {self.local_code} to Mobile Money - SMS import")
             self.res.text=f"Added {amount:g} {self.local_code} to Mobile Money"
         else:
-            self.wallets["Mobile Money"]-=amount
             self.expenses.append(f"- {amount} {self.local_code} from Mobile Money - SMS import")
             self.res.text=f"Recorded {amount:g} {self.local_code} sent from Mobile Money"
         self.save();self.refresh();self.sms.text="";popup.dismiss()
-    def reset(self,inst): self.wallets={"USD Cash":0,"Local Cash":0,"Mobile Money":0};self.expenses=[];self.save();self.refresh();self.res.text="All cleared!"
+    def reset(self,inst): self.wallets=empty_wallets();self.expenses=[];self.save();self.refresh();self.res.text="All cleared!"
     def load(self):
         if os.path.exists(FILE):
             try:
                 with open(FILE) as f: d=json.load(f)
-                if "wallets" in d:
-                    w=d["wallets"]
-                    if "ZiG Cash" in w: w["Local Cash"]=w.pop("ZiG Cash")
-                    if "EcoCash" in w: w["Mobile Money"]=w.pop("EcoCash")
-                    self.wallets=w
-                if "expenses" in d: self.expenses=d["expenses"]
                 if "currency" in d: self.local_code=d["currency"];self.local_sym=SYM.get(self.local_code,self.local_code)
+                if "expenses" in d: self.expenses=d["expenses"]
+                if "wallets" in d:
+                    old_wallets=d["wallets"];self.wallets=normalize_wallets(old_wallets,self.local_code)
+                    if old_wallets!=self.wallets: self.save()
             except: pass
     def save(self):
         with open(FILE,"w") as f: json.dump({"wallets":self.wallets,"expenses":self.expenses,"currency":self.local_code},f)
