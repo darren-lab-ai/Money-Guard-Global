@@ -94,9 +94,10 @@ class MoneyApp(App):
         subtitle.add_widget(Label(text="GLOBAL BUDGET TRACKER",font_size=22,bold=True,color=(1,0.85,0,1),size_hint=(0.72,1)))
         ai_btn=RB(text="AI ADVICE",font_size=16,bold=True,bg=(0.55,0.2,0.85,1),color=(1,1,1,1),size_hint=(0.28,1));ai_btn.bind(on_press=self.open_ai);subtitle.add_widget(ai_btn);root.add_widget(subtitle)
         mr=BoxLayout(orientation='horizontal',padding=8,spacing=6,size_hint=(1,0.06))
-        mr.add_widget(Label(text="Rate:",font_size=24,bold=True,color=(1,1,1,1),size_hint=(0.22,1)))
-        self.rate_in=TextInput(hint_text="Type rate e.g 0.92",input_filter='float',multiline=False,font_size=24,background_color=(1,1,1,1),size_hint=(0.48,1));mr.add_widget(self.rate_in)
-        rb2=RB(text="SET",font_size=26,bold=True,bg=(0,0.68,0.42,1),color=(1,1,1,1),size_hint=(0.30,1));rb2.bind(on_press=self.set_rate);mr.add_widget(rb2);root.add_widget(mr)
+        mr.add_widget(Label(text="Rate:",font_size=24,bold=True,color=(1,1,1,1),size_hint=(0.18,1)))
+        self.rate_in=TextInput(hint_text="Type rate e.g 0.92",input_filter='float',multiline=False,font_size=24,background_color=(1,1,1,1),size_hint=(0.39,1));mr.add_widget(self.rate_in)
+        rb2=RB(text="SET",font_size=24,bold=True,bg=(0,0.68,0.42,1),color=(1,1,1,1),size_hint=(0.20,1));rb2.bind(on_press=self.set_rate);mr.add_widget(rb2)
+        rate_btn=RB(text="UPDATE",font_size=18,bold=True,bg=(0.15,0.45,0.95,1),color=(1,1,1,1),size_hint=(0.23,1));rate_btn.bind(on_press=self.try_rate);mr.add_widget(rate_btn);root.add_widget(mr)
         cr=BoxLayout(orientation='horizontal',padding=8,spacing=6,size_hint=(1,0.07))
         cr.add_widget(Label(text="Country:",font_size=24,bold=True,color=(1,1,1,1),size_hint=(0.28,1)))
         self.spin=Spinner(text="ZWG - Zimbabwe",values=["ZWG - Zimbabwe","USD - USA","EUR - Eurozone","GBP - UK","ZAR - South Africa","KES - Kenya","NGN - Nigeria","BWP - Botswana","ZMW - Zambia","JPY - Japan","INR - India","AUD - Australia","CAD - Canada"],font_size=22,background_color=(0,0.35,0.9,1),color=(1,1,1,1),size_hint=(0.72,1))
@@ -213,27 +214,82 @@ class MoneyApp(App):
     def change_curr(self,inst,txt):
         code=txt.split(" - ")[0].strip();self.local_code=code;self.local_sym=SYM.get(code,code);self.local_title.text=f"TOTAL {code}";self.b1.text=f"{code} to USD";self.b2.text=f"USD to {code}";self.save();self.try_rate();self.refresh()
     def try_rate(self):
-        import urllib.request,json as js
-        got=False;hdr={'User-Agent':'Mozilla/5.0 (Android) MONEY-GUARD'}
-        # open.er-api.com is the primary live rate source; the remaining URLs are fallbacks.
-        urls=["https://open.er-api.com/v6/latest/USD","https://api.exchangerate-api.com/v4/latest/USD","https://api.exchangerate.host/latest?base=USD"]
-        for u in urls:
+        self._rate_request_id=getattr(self,'_rate_request_id',0)+1
+        request_id=self._rate_request_id
+        code=self.local_code
+        self.rate_lbl.text=f"Checking live {code} rate..."
+        self.res.text=f"Fetching {code} rate..."
+        threading.Thread(target=self._fetch_rates,args=(code,request_id),daemon=True).start()
+    def _fetch_rates(self,code,request_id):
+        headers={"User-Agent":"Mozilla/5.0 (Android) MONEY-GUARD"}
+        urls=[
+            "https://open.er-api.com/v6/latest/USD",
+            "https://api.exchangerate-api.com/v4/latest/USD",
+            "https://api.exchangerate.host/latest?base=USD",
+        ]
+        network_errors=[]
+        for url in urls:
             try:
-                req=urllib.request.Request(u,headers=hdr)
-                with urllib.request.urlopen(req,timeout=6) as r:
-                    d=js.loads(r.read().decode());rates=d.get("rates",d.get("conversion_rates",{}))
-                    if rates and self.local_code in rates:
-                        self.all_rates=rates;self.rate=float(rates[self.local_code]);got=True
-                        with open("rates.json","w") as f: json.dump(rates,f)
-                        self.spin.values=sorted([f"{c} - {CTY.get(c,c)}" for c in rates.keys()]);break
-            except: continue
-        if not got and os.path.exists("rates.json"):
+                req=Request(url,headers=headers)
+                with urlopen(req,timeout=6) as response:
+                    data=json.loads(response.read().decode("utf-8"))
+                rates=data.get("rates",data.get("conversion_rates",{}))
+                rate=float(rates[code])
+                if rate<=0:
+                    raise ValueError("the rate must be greater than zero")
+                try:
+                    cache_path=os.path.join(self.user_data_dir,"rates.json")
+                    os.makedirs(os.path.dirname(cache_path),exist_ok=True)
+                    with open(cache_path,"w") as cache_file:
+                        json.dump(rates,cache_file)
+                except OSError as exc:
+                    cache_warning=f"Live rate loaded, but it could not be cached: {exc}"
+                else:
+                    cache_warning=""
+                Clock.schedule_once(
+                    lambda dt:self._apply_rate_result(code,request_id,rates,rate,True,cache_warning),
+                    0,
+                )
+                return
+            except Exception as exc:
+                network_errors.append(f"{urlparse(url).hostname}: {exc}")
+        rates=None
+        for cache_path in (os.path.join(self.user_data_dir,"rates.json"),"rates.json"):
             try:
-                with open("rates.json") as f: self.all_rates=json.load(f)
-                if self.local_code in self.all_rates: self.rate=float(self.all_rates[self.local_code])
-            except: pass
-        self.rate_lbl.text=f"1 USD = {self.rate:.2f} {self.local_code} - LIVE" if got else f"1 USD = {self.rate:.2f} {self.local_code} - OFFLINE"
-        self.res.text=f"Rate: 1 USD = {self.rate:.2f} {self.local_code} {'LIVE' if got else 'OFFLINE'}"
+                with open(cache_path) as cache_file:
+                    rates=json.load(cache_file)
+                rate=float(rates[code])
+                if rate>0:
+                    Clock.schedule_once(
+                        lambda dt:self._apply_rate_result(code,request_id,rates,rate,False,""),
+                        0,
+                    )
+                    return
+            except (OSError,ValueError,KeyError,TypeError):
+                pass
+        error="No live rate response and no cached rate is available."
+        if network_errors:
+            error=f"{error} {network_errors[0]}"
+        Clock.schedule_once(
+            lambda dt:self._apply_rate_result(code,request_id,None,None,False,error),
+            0,
+        )
+    def _apply_rate_result(self,code,request_id,rates,rate,live,error):
+        if request_id!=self._rate_request_id or code!=self.local_code:
+            return
+        if rates is None:
+            self.rate_lbl.text=f"Rate unavailable for {code}"
+            self.res.text=f"Rate update failed: {error}. Check connection and retry."
+            return
+        self.all_rates=rates
+        self.rate=rate
+        self.spin.values=sorted([f"{currency} - {CTY.get(currency,currency)}" for currency in rates])
+        source="LIVE" if live else "CACHED"
+        self.rate_lbl.text=f"1 USD = {self.rate:.2f} {code} - {source}"
+        self.res.text=f"Rate: 1 USD = {self.rate:.2f} {code} ({source})"
+        if error:
+            self.res.text=f"{self.res.text}. {error}"
+        self.refresh()
     def up_h(self,inst,size): inst.height=max(inst.texture_size[1],100);inst.text_size=(inst.width,None)
     def get_hist(self): return "No history yet" if not self.expenses else "\n".join([e for e in reversed(self.expenses)])
     def get_spent(self):

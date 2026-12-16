@@ -7,6 +7,9 @@ ARM64 devices.
 
 Live rates are fetched from `https://open.er-api.com/v6/latest/USD` first. The app
 uses the other configured rate providers only if that primary request fails.
+Rate requests run in the background so network timeouts do not block the UI.
+Use **UPDATE** to retry; the app labels a rate as live or cached and reports when
+neither a live nor cached rate is available.
 
 ## Gemini AI assistant
 
