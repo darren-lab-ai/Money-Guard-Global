@@ -41,6 +41,8 @@ def add_balance(wallets, wallet_name, currency, amount):
 
 
 def convert_to_usd(amount, currency, rates):
+    if not math.isfinite(amount):
+        return None
     if amount == 0:
         return 0.0
     rate = rates.get(currency.upper())
