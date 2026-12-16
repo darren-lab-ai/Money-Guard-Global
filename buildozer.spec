@@ -12,6 +12,8 @@ orientation = portrait
 fullscreen = 0
 icon.filename = %(source.dir)s/assets/money_guard_icon.png
 android.permissions = INTERNET
+p4a.branch = master
+p4a.commit = 58d21141f17c889bf8585f5665921d72028f8831
 
 [buildozer]
 
