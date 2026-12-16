@@ -7,6 +7,7 @@ from kivy.uix.textinput import TextInput
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.widget import Widget
 from kivy.uix.spinner import Spinner
+from kivy.uix.image import Image
 from kivy.graphics import Color, RoundedRectangle, Rectangle, Ellipse, Line
 from kivy.clock import Clock
 import json, os, re
@@ -85,8 +86,12 @@ class MoneyApp(App):
         outer.bind(pos=lambda *a:setattr(self.bg,'pos',outer.pos),size=lambda *a:setattr(self.bg,'size',outer.size))
         outer.add_widget(Globe(size_hint=(1,1),pos_hint={'x':0,'y':0}))
         root=BoxLayout(orientation='vertical',padding=10,spacing=8,size_hint=(1,1),pos_hint={'x':0,'y':0});outer.add_widget(root)
-        root.add_widget(Label(text="MONEY GUARD",font_size=46,bold=True,color=(1,1,1,1),size_hint=(1,0.07)))
-        root.add_widget(Label(text="GLOBAL BUDGET TRACKER",font_size=22,bold=True,color=(1,0.85,0,1),size_hint=(1,0.03)))
+        header=BoxLayout(orientation='horizontal',spacing=10,padding=(8,2),size_hint=(1,0.10))
+        header.add_widget(Image(source=os.path.join(os.path.dirname(__file__),"assets","money_guard_icon.png"),size_hint=(None,1),width=68,allow_stretch=True,keep_ratio=True))
+        brand=BoxLayout(orientation='vertical')
+        brand.add_widget(Label(text="MONEY GUARD",font_size=40,bold=True,color=(1,1,1,1),size_hint=(1,0.65)))
+        brand.add_widget(Label(text="GLOBAL BUDGET TRACKER",font_size=17,bold=True,color=(1,0.85,0,1),size_hint=(1,0.35)))
+        header.add_widget(brand);root.add_widget(header)
         mr=BoxLayout(orientation='horizontal',padding=8,spacing=6,size_hint=(1,0.06))
         mr.add_widget(Label(text="Rate:",font_size=24,bold=True,color=(1,1,1,1),size_hint=(0.22,1)))
         self.rate_in=TextInput(hint_text="Type rate e.g 0.92",input_filter='float',multiline=False,font_size=24,background_color=(1,1,1,1),size_hint=(0.48,1));mr.add_widget(self.rate_in)
